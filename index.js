@@ -302,6 +302,36 @@ app.post('/api/pagos', async (req, res) => {
 });
 
 // ==========================================
+// ENDPOINT: Obtener todos los pagos
+// ==========================================
+app.get('/api/pagos', async (req, res) => {
+    try {
+        const query = `
+            SELECT 
+                p.id AS pago_id,
+                c.nombre AS cliente_nombre,
+                c.apellido AS cliente_apellido,
+                c.dni AS cliente_dni,
+                pl.nombre AS plan_nombre,
+                p.monto_abonado,
+                p.fecha_pago,
+                p.fecha_vencimiento
+            FROM pagos p
+            JOIN clientes c ON p.cliente_id = c.id
+            JOIN planes pl ON p.plan_id = pl.id
+            ORDER BY p.fecha_pago DESC
+        `;
+
+        const [pagos] = await db.query(query);
+        res.json(pagos);
+
+    } catch (error) {
+        console.error('Error al obtener los pagos:', error);
+        res.status(500).json({ error: 'Error al consultar el historial de pagos' });
+    }
+});
+
+// ==========================================
 // ENDPOINT: Consultar estado de cuota por DNI
 // ==========================================
 app.get('/api/clientes/buscar/:dni', async (req, res) => {
