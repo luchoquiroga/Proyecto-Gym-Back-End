@@ -6,6 +6,7 @@ const db = require('./src/db'); // Importamos la conexión
 const app = express();
 
 const jwt = require('jsonwebtoken');
+const cron = require('node-cron');
 
 // Middlewares
 app.use(cors());
@@ -14,6 +15,35 @@ app.use(express.json());
 // Ruta de prueba general
 app.get('/', (req, res) => {
     res.json({ mensaje: '¡Servidor del Gimnasio funcionando al 100%!' });
+});
+
+
+// Tarea programada: Se ejecuta todos los días a las 00:00 hrs ('0 0 * * *')
+cron.schedule('0 0 * * *', async () => {
+    console.log('Ejecutando tarea programada: Revisión automática de vencimientos...');
+    try {
+        /* 
+           La lógica SQL: 
+           Pasa a estado 'inactivo' a los clientes que actualmente están en 'activo'
+           PERO que no tienen ningún pago cuya fecha de vencimiento sea mayor o igual a hoy.
+        */
+        const queryUpdate = `
+            UPDATE clientes 
+            SET estado = 'inactivo' 
+            WHERE estado = 'activo' 
+            AND id NOT IN (
+                SELECT cliente_id 
+                FROM pagos 
+                WHERE fecha_vencimiento >= CURDATE()
+            )
+        `;
+        
+        const [resultado] = await db.query(queryUpdate);
+        console.log(`Revisión completada. Clientes pasados a inactivo: ${resultado.affectedRows}`);
+        
+    } catch (error) {
+        console.error('Error al ejecutar la revisión de vencimientos:', error);
+    }
 });
 
 // ==========================================
@@ -269,7 +299,7 @@ app.post('/api/pagos', async (req, res) => {
             return res.status(400).json({ error: 'Faltan datos para procesar el pago' });
         }
 
-        // 1. Buscar cuántos días dura el plan elegido para calcular el vencimiento
+        // 1. Buscar cuántos días dura el plan elegido
         const [planes] = await db.query('SELECT duracion_dias FROM planes WHERE id = ?', [plan_id]);
         
         if (planes.length === 0) {
@@ -282,16 +312,19 @@ app.post('/api/pagos', async (req, res) => {
         const fechaVencimiento = new Date();
         fechaVencimiento.setDate(fechaVencimiento.getDate() + duracionDias);
 
-        // 3. Registrar el pago en la base de datos
-        const query = 'INSERT INTO pagos (cliente_id, plan_id, monto_abonado, fecha_vencimiento) VALUES (?, ?, ?, ?)';
-        
-        // Formateamos la fecha para que MySQL la entienda (YYYY-MM-DD)
+        // Formateamos la fecha (YYYY-MM-DD)
         const vencimientoFormateado = fechaVencimiento.toISOString().split('T')[0];
 
-        const [resultado] = await db.query(query, [cliente_id, plan_id, monto_abonado, vencimientoFormateado]);
+        // 3. Registrar el pago en la base de datos
+        const queryPago = 'INSERT INTO pagos (cliente_id, plan_id, monto_abonado, fecha_vencimiento) VALUES (?, ?, ?, ?)';
+        const [resultado] = await db.query(queryPago, [cliente_id, plan_id, monto_abonado, vencimientoFormateado]);
+
+        // 4. EL NUEVO PASO: Actualizar al cliente a estado 'activo'
+        const queryUpdate = "UPDATE clientes SET estado = 'activo' WHERE id = ?";
+        await db.query(queryUpdate, [cliente_id]);
 
         res.status(201).json({ 
-            mensaje: 'Pago registrado exitosamente', 
+            mensaje: 'Pago registrado y cliente activado exitosamente', 
             vencimiento: vencimientoFormateado 
         });
 
