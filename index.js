@@ -20,29 +20,38 @@ app.get('/', (req, res) => {
 
 // Tarea programada: Se ejecuta todos los días a las 00:00 hrs ('0 0 * * *')
 cron.schedule('0 0 * * *', async () => {
-    console.log('Ejecutando tarea programada: Revisión automática de vencimientos...');
+    console.log('Ejecutando tarea programada: Revisión automática de estados...');
     try {
-        /* 
-           La lógica SQL: 
-           Pasa a estado 'inactivo' a los clientes que actualmente están en 'activo'
-           PERO que no tienen ningún pago cuya fecha de vencimiento sea mayor o igual a hoy.
-        */
-        const queryUpdate = `
+        // 1. Pasa a 'moroso' a los activos cuyo último pago venció hace más de 5 días
+        const queryMorosos = `
             UPDATE clientes 
-            SET estado = 'inactivo' 
+            SET estado = 'moroso' 
             WHERE estado = 'activo' 
             AND id NOT IN (
                 SELECT cliente_id 
                 FROM pagos 
-                WHERE fecha_vencimiento >= CURDATE()
+                WHERE fecha_vencimiento >= DATE_SUB(CURDATE(), INTERVAL 0 DAY)
             )
         `;
-        
-        const [resultado] = await db.query(queryUpdate);
-        console.log(`Revisión completada. Clientes pasados a inactivo: ${resultado.affectedRows}`);
+        const [resMorosos] = await db.query(queryMorosos);
+
+        // 2. (Opcional) Si querés que los morosos de más de 2 meses pasen a 'inactivo' automáticamente
+        const queryInactivos = `
+            UPDATE clientes 
+            SET estado = 'inactivo' 
+            WHERE estado = 'moroso' 
+            AND id NOT IN (
+                SELECT cliente_id 
+                FROM pagos  
+                WHERE fecha_vencimiento >= DATE_SUB(CURDATE(), INTERVAL 5 DAY)
+            )
+        `;
+        const [resInactivos] = await db.query(queryInactivos);
+
+        console.log(`Revisión completada -> Pasados a moroso: ${resMorosos.affectedRows} | Pasados a inactivo: ${resInactivos.affectedRows}`);
         
     } catch (error) {
-        console.error('Error al ejecutar la revisión de vencimientos:', error);
+        console.error('Error al ejecutar la revisión de estados:', error);
     }
 });
 
@@ -189,10 +198,56 @@ app.delete('/api/usuarios/:id', async (req, res) => {
 // ==========================================
 
 // 1. Obtener todos los clientes
+// GET /api/clientes - Ordenamiento inteligente para Gimnasios
+// GET /api/clientes - Ordenamiento profesional con "Regla de los 5 días"
 app.get('/api/clientes', async (req, res) => {
     try {
-        const [clientes] = await db.query('SELECT * FROM clientes ORDER BY apellido ASC');
+        const { orden } = req.query;
+
+        let sql = `
+            SELECT 
+                c.*,
+                (SELECT DATE_FORMAT(MAX(p.fecha_vencimiento), '%Y-%m-%d') 
+                 FROM pagos p WHERE p.cliente_id = c.id) AS fecha_vencimiento
+            FROM clientes c
+        `;
+
+        if (orden === 'apellido') {
+            sql += ' ORDER BY c.apellido ASC, c.nombre ASC';
+        } else {
+            sql += `
+                ORDER BY 
+                    CASE 
+                        -- NIVEL 3 (AL FONDO): Sin pago o vencidos hace más de 5 días
+                        WHEN (SELECT MAX(p.fecha_vencimiento) FROM pagos p WHERE p.cliente_id = c.id) IS NULL THEN 3
+                        WHEN DATEDIFF(CURDATE(), (SELECT MAX(p.fecha_vencimiento) FROM pagos p WHERE p.cliente_id = c.id)) > 5 THEN 3
+                        
+                        -- NIVEL 1 (ARRIBA DE TODO): Vencidos recientes (entre ayer y hace 5 días)
+                        WHEN DATEDIFF(CURDATE(), (SELECT MAX(p.fecha_vencimiento) FROM pagos p WHERE p.cliente_id = c.id)) BETWEEN 1 AND 5 THEN 1
+                        
+                        -- NIVEL 2 (AL MEDIO): Vencen hoy o en el futuro
+                        ELSE 2
+                    END ASC,
+                    
+                    -- Orden interno Nivel 1: Del vencido ayer al de hace 5 días (DESC)
+                    CASE 
+                        WHEN DATEDIFF(CURDATE(), (SELECT MAX(p.fecha_vencimiento) FROM pagos p WHERE p.cliente_id = c.id)) BETWEEN 1 AND 5
+                        THEN (SELECT MAX(p.fecha_vencimiento) FROM pagos p WHERE p.cliente_id = c.id)
+                    END DESC,
+                    
+                    -- Orden interno Nivel 2: HOY -> Mañana -> En 20 días (ASC)
+                    CASE 
+                        WHEN (SELECT MAX(p.fecha_vencimiento) FROM pagos p WHERE p.cliente_id = c.id) >= CURDATE()
+                        THEN (SELECT MAX(p.fecha_vencimiento) FROM pagos p WHERE p.cliente_id = c.id)
+                    END ASC,
+                    
+                    c.apellido ASC
+            `;
+        }
+
+        const [clientes] = await db.query(sql);
         res.json(clientes);
+
     } catch (error) {
         console.error('Error al obtener clientes:', error);
         res.status(500).json({ error: 'Error al consultar los clientes' });
@@ -347,8 +402,8 @@ app.get('/api/pagos', async (req, res) => {
                 c.dni AS cliente_dni,
                 pl.nombre AS plan_nombre,
                 p.monto_abonado,
-                p.fecha_pago,
-                p.fecha_vencimiento
+                DATE_FORMAT(p.fecha_pago, '%Y-%m-%d') AS fecha_pago,
+                DATE_FORMAT(p.fecha_vencimiento, '%Y-%m-%d') AS fecha_vencimiento
             FROM pagos p
             JOIN clientes c ON p.cliente_id = c.id
             JOIN planes pl ON p.plan_id = pl.id

@@ -42,5 +42,6 @@ CREATE TABLE clientes (
     email VARCHAR(100) UNIQUE,
     telefono VARCHAR(20),
     fecha_inscripcion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    estado ENUM('activo', 'inactivo') DEFAULT 'activo'
+    estado ENUM('activo','moroso', 'inactivo') DEFAULT 'activo'
 );
+
